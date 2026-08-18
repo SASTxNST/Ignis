@@ -8,14 +8,7 @@ import { pegGuidance } from "./peg/peg";
 import { MissionProfile } from "./mission/mission";
 import { LEO_500KM } from "./mission/presets";
 
-/**
- * Smoothstep (quintic, C2-continuous): 0 for x <= 0, 1 for x >= 1.
- * Used to make the guidance weight schedule continuous in altitude.
- */
-function smoothstep5(x: number): number {
-    const t = Math.min(1, Math.max(0, x));
-    return t * t * t * (t * (t * 6 - 15) + 10);
-}
+import { smoothstep5 } from "./smoothing";
 
 /**
  * Altitude-band weight schedule for the pitch/velocity blend.

@@ -2,7 +2,7 @@ import { GuidanceState } from "./types";
 import { Vector2 } from "../types";
 
 export function rollProgram(
-    state: GuidanceState
+    _state: GuidanceState
 ): Vector2 {
 
     return {

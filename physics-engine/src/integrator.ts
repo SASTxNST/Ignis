@@ -8,6 +8,7 @@ import { solveODE } from "mathjs";
 import "./mathjsTypes";
 import { getStateDerivative, getForces, DerivativeOptions } from "./forces";
 import { theoreticalDeltaV } from "./deltaV";
+import { EARTH_RADIUS_M, G0 } from "./constants";
 import {
   DEFAULT_SIMULATION_OPTIONS,
   ForceOutput,
@@ -19,6 +20,49 @@ import {
   StageEvent,
   StateVector,
 } from "./types";
+
+/**
+ * Perigee altitude below which a trajectory is not considered an orbit — it
+ * will decay on the next pass. 100 km is the conventional Karman-line cut.
+ */
+const MIN_STABLE_PERIGEE_ALT_M = 100_000;
+
+/**
+ * Gravitational parameter implied by the flight-dynamics gravity model
+ * (g = G0·(R/(R+h))²), so classification stays consistent with the forces the
+ * vehicle actually felt rather than importing a different Earth model.
+ */
+const MU = G0 * EARTH_RADIUS_M * EARTH_RADIUS_M;
+
+/**
+ * Classifies a non-impacting trajectory from its osculating orbit.
+ *
+ * Returns "orbit" only when the conic is closed (negative specific energy)
+ * and its perigee clears the sensible atmosphere. A steep ballistic arc that
+ * simply hadn't come down before maxTimeS is "suborbital", not an orbit.
+ */
+function classifyFinalOrbit(final: RocketState | undefined): SimulationOutcome {
+  if (!final) return "failure";
+
+  const rx = final.position.x;
+  const ry = final.position.y + EARTH_RADIUS_M;
+  const r = Math.hypot(rx, ry);
+  const v = Math.hypot(final.velocity.x, final.velocity.y);
+  if (!Number.isFinite(r) || !Number.isFinite(v) || r <= 0) return "failure";
+
+  const specificEnergy = (v * v) / 2 - MU / r;
+  // Parabolic or hyperbolic: leaves the system, never a closed orbit.
+  if (specificEnergy >= 0) return "suborbital";
+
+  const semiMajorAxis = -MU / (2 * specificEnergy);
+  // Specific angular momentum, z-component of r x v in this 2D plane.
+  const h = rx * final.velocity.y - ry * final.velocity.x;
+  const eSquared = 1 + (2 * specificEnergy * h * h) / (MU * MU);
+  const eccentricity = Math.sqrt(Math.max(0, eSquared));
+
+  const perigeeRadius = semiMajorAxis * (1 - eccentricity);
+  return perigeeRadius - EARTH_RADIUS_M >= MIN_STABLE_PERIGEE_ALT_M ? "orbit" : "suborbital";
+}
 
 // -----------------------------------------------------------
 // Solver knobs
@@ -175,6 +219,52 @@ const COAST_CHUNK_S = 10;
  * trajectory and refining each crossing with a short, densely-stepped
  * re-integration — this is Phase 9's event detection in its minimal form.
  */
+/**
+ * Thrown when a simulation exceeds its wall-clock budget.
+ *
+ * Distinct from a config error: the config may be perfectly valid, it simply
+ * costs more compute than the caller allowed.
+ */
+export class SimulationTimeoutError extends Error {
+  readonly budgetMs: number;
+  readonly elapsedMs: number;
+
+  constructor(budgetMs: number, elapsedMs: number) {
+    super(
+      `Simulation exceeded its ${budgetMs} ms wall-clock budget (used ${Math.round(elapsedMs)} ms).`,
+    );
+    this.name = "SimulationTimeoutError";
+    this.budgetMs = budgetMs;
+    this.elapsedMs = elapsedMs;
+  }
+}
+
+/**
+ * Wall-clock deadline checked at loop boundaries.
+ *
+ * The solver call itself is not interruptible, so the granularity of this
+ * guard is one integration span (one stage burn, or one COAST_CHUNK_S chunk).
+ * That is enough to bound total runtime without a worker thread.
+ */
+interface Deadline {
+  check(): void;
+}
+
+function createDeadline(budgetMs: number): Deadline {
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0) {
+    return { check: () => {} };
+  }
+  const start = Date.now();
+  return {
+    check() {
+      const elapsed = Date.now() - start;
+      if (elapsed > budgetMs) {
+        throw new SimulationTimeoutError(budgetMs, elapsed);
+      }
+    },
+  };
+}
+
 export function simulate(
   config: RocketConfig,
   simOptions: Partial<SimulationOptions> = {},
@@ -186,6 +276,8 @@ export function simulate(
     solverTolerance: Math.min(options.solverRelativeTolerance, options.solverAbsoluteTolerance),
   };
 
+  const deadline = createDeadline(options.wallClockBudgetMs);
+
   const telemetry: RocketState[] = [];
   const events: StageEvent[] = [];
   let missionTime = 0;
@@ -193,6 +285,7 @@ export function simulate(
 
   // --- Powered ascent: stages in burn order ---
   for (let i = 0; i < config.stages.length; i++) {
+    deadline.check();
     const stage = config.stages[i];
 
     events.push({
@@ -206,9 +299,51 @@ export function simulate(
       config,
       [0, stage.burnTime],
       state,
-      { activeStageIndex: i },
+      { activeStageIndex: i, missionTimeOffset: missionTime },
       intOpts,
     );
+
+    // Ground collision during powered flight.
+    //
+    // Impact detection used to live only in the coast phase, so a vehicle that
+    // pitched over hard enough to descend while a stage was still burning flew
+    // straight through the ground and kept going — LVM3 reached an "altitude"
+    // of -467 km this way, and the run was reported with a negative apogee.
+    const poweredImpactIdx = segment.y.findIndex((row, k) => k > 0 && row[1] <= 0);
+    if (poweredImpactIdx > 0) {
+      const before = segment.y[poweredImpactIdx - 1];
+      const beforeT = segment.t[poweredImpactIdx - 1];
+      const after = segment.y[poweredImpactIdx];
+      const afterT = segment.t[poweredImpactIdx];
+      const refined = refineImpact(
+        config,
+        { activeStageIndex: i, missionTimeOffset: missionTime },
+        intOpts,
+        before,
+        beforeT,
+        after,
+        afterT,
+      );
+
+      for (let k = 0; k <= poweredImpactIdx; k++) {
+        if (k % options.telemetryRecordStride !== 0 && k !== poweredImpactIdx) continue;
+        telemetry.push(
+          buildTelemetry(config, missionTime + segment.t[k], segment.y[k], segment.forces[k], i),
+        );
+      }
+
+      return finishRun(
+        config,
+        telemetry,
+        events,
+        {
+          impactTime: missionTime + refined.time,
+          impactVelocityMs: refined.impactVelocityMs,
+          apogee: null,
+        },
+        options.maxTimeS,
+      );
+    }
 
     for (let k = 0; k < segment.t.length; k++) {
       if (k % options.telemetryRecordStride !== 0 && k !== segment.t.length - 1) continue;
@@ -240,14 +375,36 @@ export function simulate(
   }
 
   // --- Coast: apogee, descent, impact ---
-  const coast = integrateCoast(config, options, state, missionTime, intOpts, telemetry, events);
+  const coast = integrateCoast(config, options, state, missionTime, intOpts, telemetry, events, deadline);
 
-  let outcome: SimulationOutcome = "suborbital";
-  let impactTime = coast.impactTime;
-  if (!Number.isFinite(impactTime)) {
-    impactTime = options.maxTimeS;
-    outcome = "orbit";
-  }
+  return finishRun(config, telemetry, events, coast, options.maxTimeS);
+}
+
+/**
+ * Computes headline metrics, emits the metrics-derived events, and assembles
+ * the SimulationRun.
+ *
+ * Shared by both exit paths: a nominal flight that coasts to impact or orbit,
+ * and a flight that hits the ground while still under power.
+ */
+function finishRun(
+  config: RocketConfig,
+  telemetry: RocketState[],
+  events: StageEvent[],
+  coast: CoastResult,
+  maxTimeS: number,
+): SimulationRun {
+  // Outcome classification.
+  //
+  // This used to be "didn't hit the ground within maxTimeS => orbit", which
+  // labels any sufficiently lofted ballistic arc an orbit. Classify from the
+  // final state's osculating orbit instead: a trajectory is only an orbit if
+  // its perigee clears the sensible atmosphere.
+  const impacted = Number.isFinite(coast.impactTime);
+  const impactTime = impacted ? coast.impactTime : maxTimeS;
+  const outcome: SimulationOutcome = impacted
+    ? "suborbital"
+    : classifyFinalOrbit(telemetry[telemetry.length - 1]);
 
   // --- Metrics (computed from the full-resolution sample set) ---
   let maxAltitude = -Infinity;
@@ -266,7 +423,12 @@ export function simulate(
       maxAltitudeTime = s.time;
     }
     if (speed > maxVelocity) maxVelocity = speed;
-    if (s.dynamicPressure > maxQ) {
+    // Max-Q is an ascent metric. Scanning the whole flight picked the
+    // *re-entry* dynamic-pressure peak instead — on Vikram-1 that reported
+    // max-Q at T+2070 s for a flight whose apogee was at T+1065 s. An
+    // undecelerated ballistic re-entry will almost always beat the ascent
+    // peak, so restrict the search to the ascending phase.
+    if (s.velocity.y >= 0 && s.dynamicPressure > maxQ) {
       maxQ = s.dynamicPressure;
       maxQTime = s.time;
     }
@@ -311,12 +473,23 @@ export function simulate(
       altitude: apogee.altitude,
     });
   }
-  events.push({
-    type: "impact",
-    time: impactTime,
-    stageIndex: -1,
-    altitude: 0,
-  });
+  // Only report an impact that actually happened. This used to fire
+  // unconditionally, so every orbital run carried a fictitious ground impact
+  // at t = maxTimeS, altitude 0.
+  if (impacted) {
+    events.push({
+      type: "impact",
+      time: impactTime,
+      stageIndex: -1,
+      altitude: 0,
+    });
+  }
+
+  // Events are appended in phase order (all stage events first, then the
+  // metrics-derived ones), which is not chronological — transonic at T+6 s
+  // was landing after the final burnout at T+238 s. Consumers render this
+  // array directly as a flight timeline, so sort it.
+  events.sort((a, b) => a.time - b.time);
 
   return {
     config,
@@ -348,7 +521,8 @@ function integrateCoast(
   startMissionTime: number,
   intOpts: IntegratorOptions,
   telemetry: RocketState[],
-  events: StageEvent[],
+  _events: StageEvent[],
+  deadline: Deadline,
 ): CoastResult {
   let state = startState;
   let tMission = startMissionTime;
@@ -359,14 +533,31 @@ function integrateCoast(
   let impactVelocityMs = 0;
   let prevLastY: StateVector | null = null;
   let prevLastT = NaN;
+  let isFirstChunk = true;
+  let coastSampleIndex = 0;
 
   while (tMission < options.maxTimeS) {
+    deadline.check();
     const dt = Math.min(COAST_CHUNK_S, options.maxTimeS - tMission);
     const segment = integrateSpan(config, [tMission, tMission + dt], state, derOpts, intOpts);
 
     for (let k = 0; k < segment.t.length; k++) {
+      // integrateSpan emits both endpoints of its span, so the first sample of
+      // each chunk repeats the last sample of the previous one. Dropping it
+      // removes the duplicate timestamps that appeared at every chunk seam.
+      if (k === 0 && !isFirstChunk) continue;
+
+      // The burn loop honours telemetryRecordStride but the coast loop did
+      // not, recording every solver step. That is what made a single run
+      // 2+ MB of JSON and is the bulk of what the backend holds in memory.
+      const isLastOfSegment = k === segment.t.length - 1;
+      const keep = coastSampleIndex % options.telemetryRecordStride === 0 || isLastOfSegment;
+      coastSampleIndex++;
+      if (!keep) continue;
+
       telemetry.push(buildTelemetry(config, segment.t[k], segment.y[k], segment.forces[k], -1));
     }
+    isFirstChunk = false;
 
     const last = segment.y[segment.y.length - 1];
 

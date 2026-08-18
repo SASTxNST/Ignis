@@ -12,6 +12,21 @@ export interface GuidanceState {
     mass: number;
 
     stageIndex: number;
+
+    /**
+     * Ascent-shaping parameters from RocketConfig. Optional so existing
+     * callers and tests can omit them; pitchProgram falls back to its
+     * historical hardcoded profile when they are absent.
+     */
+
+    /** Launch angle from vertical (deg); 0 = straight up. */
+    launchAngleDeg?: number;
+
+    /** Altitude at which pitch-over begins (m). */
+    gravityTurnStartAltitudeM?: number;
+
+    /** Pitch-over rate (deg/s). */
+    gravityTurnRateDegS?: number;
 }
 
 export interface GuidanceVector {

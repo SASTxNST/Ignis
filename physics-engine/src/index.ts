@@ -32,6 +32,11 @@ export {
 } from "./api";
 export type { ConfigValidationError, ValidationResult, ValidationReport } from "./api";
 
+// Raised when a run exceeds its wall-clock budget (SimulationOptions
+// .wallClockBudgetMs). Callers should treat this as "too expensive", not
+// "invalid config".
+export { SimulationTimeoutError } from "./integrator";
+
 // Teammate-facing helpers that operate purely on public types.
 export { theoreticalDeltaV } from "./deltaV";
 export { PRESETS } from "./presets";

@@ -11,8 +11,7 @@ engine's public API is `simulateRocket()` + `validateRocket()` — see
 import { simulateRocket, validateRocket, PRESETS } from "@ignis/physics-engine";
 ```
 
-- All lowercase: `@ignis/physics-engine`. (One frontend file currently uses
-  `@Ignis/physics-engine` — capital `I` — which does not resolve.)
+- All lowercase: `@ignis/physics-engine`.
 - The package must be **built first**: run `npm run build` in
   `physics-engine/` before type-checking or running backend/frontend, because
   `main`/`types` point at `dist/`.
@@ -28,7 +27,7 @@ import { simulateRocket, validateRocket, PRESETS } from "@ignis/physics-engine";
 | `config.crossSectionalAreaM2` | `config.referenceAreaM2` | Rename only (still m²). |
 | `config.dragCoefficient: number` | `config.dragCoefficientCurve: DragCoefficientPoint[]` | Scalar Cd replaced by a Mach table `[{ mach, cd }, …]` (must include the transonic rise around Mach 1). |
 | `frame.thrustKN` (telemetry) | `frame.thrustMagnitude` | Telemetry thrust is in **Newtons**; divide by 1000 if displaying kN. |
-| `simulate(config)` | `simulateRocket(config, options?)` | `simulate` remains as a `@deprecated` alias for now; new code should call `simulateRocket` (validates first, throws `RocketConfigError` with field-level detail). |
+| `simulate(config)` | `simulateRocket(config, options?)` | `simulateRocket` is the only exported entry point — there is no `simulate` alias. It validates first and throws `RocketConfigError` with field-level detail. |
 | backend `validateRocketConfig()` | engine `validateRocket(config): ValidationResult` | Config validation now lives in the engine. Returns `{ valid, errors: [{ field, message }] }`. The backend's local validator can be deleted/delegated. |
 
 ## New required config fields (no old equivalent)

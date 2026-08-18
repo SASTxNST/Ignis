@@ -10,6 +10,8 @@ import { estimatePEGState } from "./pegMath";
 
 import { Vector2 } from "../../types";
 
+import { ramp } from "../smoothing";
+
 function normalize(
 
     v: Vector2
@@ -82,45 +84,29 @@ export function pegGuidance(
 
         );
 
-    let weight = 0;
+    // PEG authority ramps in as the vehicle approaches orbital insertion.
+    //
+    // These three gates were originally hard `if` assignments (0.3 / 0.6 / 1.0)
+    // that overrode one another. That made the ODE right-hand side
+    // discontinuous in the state and broke the adaptive RK45 solver outright —
+    // *every* preset failed with "Maximum number of iterations reached" the
+    // moment it crossed 80 km. See ./smoothing.ts for why.
+    //
+    // They are now additive smoothstep ramps. The gates are physically nested
+    // (remainingDeltaV < 100 implies velocityError < 300 implies high
+    // altitude), so summing them reproduces the original 0.3 / 0.6 / 1.0
+    // plateaus exactly while keeping the vector field continuous.
+    const altitudeAuthority = 0.3 * ramp(state.altitude, 78_000, 82_000);
 
-    if (
+    const velocityAuthority =
+        0.3 * ramp(Math.abs(peg.velocityError), 500, 300);
 
-        state.altitude >
+    const terminalAuthority = 0.4 * ramp(peg.remainingDeltaV, 200, 100);
 
-        80000
-
-    ) {
-
-        weight = 0.3;
-
-    }
-
-    if (
-
-        Math.abs(
-
-            peg.velocityError
-
-        ) < 300
-
-    ) {
-
-        weight = 0.6;
-
-    }
-
-    if (
-
-        peg.remainingDeltaV <
-
-        100
-
-    ) {
-
-        weight = 1.0;
-
-    }
+    const weight = Math.min(
+        1,
+        altitudeAuthority + velocityAuthority + terminalAuthority
+    );
 
     return {
 

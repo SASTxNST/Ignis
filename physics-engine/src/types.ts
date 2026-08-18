@@ -301,6 +301,16 @@ export interface SimulationOptions {
   solverAbsoluteTolerance: number;
   /** Record telemetry every Nth solver step (higher = sparser output) */
   telemetryRecordStride: number;
+  /**
+   * Wall-clock budget for one simulation (ms). Exceeding it aborts with a
+   * SimulationTimeoutError.
+   *
+   * simulateRocket() is synchronous, so a caller cannot time it out from the
+   * outside — a setTimeout never fires while the event loop is blocked inside
+   * the solver. The budget is therefore enforced from within, at the loop
+   * boundaries between integration spans. Set to 0 to disable.
+   */
+  wallClockBudgetMs: number;
 }
 
 /** Default simulation options */
@@ -309,6 +319,7 @@ export const DEFAULT_SIMULATION_OPTIONS: SimulationOptions = {
   solverRelativeTolerance: 1e-9,
   solverAbsoluteTolerance: 1e-9,
   telemetryRecordStride: 10,
+  wallClockBudgetMs: 15_000,
 };
 
 

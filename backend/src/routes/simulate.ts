@@ -1,9 +1,56 @@
-import { Router } from "express";
-import { simulateRocket, RocketConfigError, PRESETS, RocketConfig } from "@ignis/physics-engine";
+import { Router, Response } from "express";
+import {
+  simulateRocket,
+  RocketConfigError,
+  SimulationTimeoutError,
+  PRESETS,
+  RocketConfig,
+} from "@ignis/physics-engine";
 import { validateRocketConfig } from "../validator";
 import { saveSimulationRun, getSimulationRun, getSimulationHistorySummary } from "../storage";
 
 const router = Router();
+
+/**
+ * Per-request compute budget, overridable at deploy time without a rebuild.
+ * Enforced inside the integrator — see SimulationOptions.wallClockBudgetMs.
+ */
+const SIMULATION_BUDGET_MS = process.env.SIMULATION_BUDGET_MS
+  ? Number(process.env.SIMULATION_BUDGET_MS)
+  : undefined;
+
+const simOptions = SIMULATION_BUDGET_MS !== undefined && Number.isFinite(SIMULATION_BUDGET_MS)
+  ? { wallClockBudgetMs: SIMULATION_BUDGET_MS }
+  : {};
+
+
+/**
+ * Logs the real failure server-side and returns a safe 500 body.
+ *
+ * Engine exceptions carry internal detail (solver messages, stack context)
+ * that should not reach clients in production; the message is only echoed
+ * outside production to keep local debugging usable.
+ */
+function serverError(res: Response, headline: string, err: unknown): void {
+  // A run that blew its wall-clock budget is a client-side cost problem, not
+  // a server fault: 503 with a retry hint rather than a generic 500.
+  if (err instanceof SimulationTimeoutError) {
+    console.warn(`[ignis] ${headline} — ${err.message}`);
+    res.status(503).json({
+      error: "Simulation timed out.",
+      details: "This configuration is too expensive to simulate. Try fewer stages or a shorter burn time.",
+    });
+    return;
+  }
+
+  console.error(`[ignis] ${headline}`, err);
+  const body: { error: string; details?: string } = { error: headline };
+  if (process.env.NODE_ENV !== "production") {
+    body.details = err instanceof Error ? err.message : String(err);
+  }
+  res.status(500).json(body);
+}
+
 
 // ---------------------------------------------------------------------------
 // GET /api/simulate/history — list recent simulation runs (summaries only)
@@ -39,15 +86,14 @@ router.post("/", (req, res) => {
     // simulateRocket() is the Phase 11 public API (validates + simulates).
     // It will also throw RocketConfigError for any edge case the pre-flight
     // check missed (e.g. config mutated between check and call).
-    const run = simulateRocket(req.body as RocketConfig);
+    const run = simulateRocket(req.body as RocketConfig, simOptions);
     const stored = saveSimulationRun(run);
     res.json({ runId: stored.runId, createdAt: stored.createdAt, ...run });
   } catch (err) {
     if (err instanceof RocketConfigError) {
       res.status(400).json({ error: "Invalid rocket configuration.", details: err.errors });
     } else {
-      const message = err instanceof Error ? err.message : String(err);
-      res.status(500).json({ error: "Simulation failed.", details: message });
+      serverError(res, "Simulation failed.", err);
     }
   }
 });
@@ -63,11 +109,11 @@ router.post("/preset/:id", (req, res) => {
   }
 
   try {
-    const run = simulateRocket(preset);
+    const run = simulateRocket(preset, simOptions);
     const stored = saveSimulationRun(run);
     res.json({ runId: stored.runId, createdAt: stored.createdAt, ...run });
   } catch (err) {
-    res.status(500).json({ error: "Preset simulation failed.", details: (err as Error).message });
+    serverError(res, "Preset simulation failed.", err);
   }
 });
 
@@ -100,7 +146,7 @@ router.post("/compare", (req, res) => {
 
   try {
     const comparisons = targets.map((config) => {
-      const run = simulateRocket(config);
+      const run = simulateRocket(config, simOptions);
       const lastEvent = run.events[run.events.length - 1];
       return {
         id: config.id,
@@ -116,7 +162,7 @@ router.post("/compare", (req, res) => {
     });
     res.json({ comparisons });
   } catch (err) {
-    res.status(500).json({ error: "Comparison failed.", details: (err as Error).message });
+    serverError(res, "Comparison failed.", err);
   }
 });
 

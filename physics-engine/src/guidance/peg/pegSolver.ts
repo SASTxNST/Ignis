@@ -10,7 +10,7 @@ export interface PEGSolution {
 
 export function solvePEG(
 
-    state: PEGState
+    _state: PEGState
 
 ): PEGSolution {
 
