@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "TS_NODE_TRANSPILE_ONLY=true node --test --test-timeout=60000 --require ts-node/register \"src/tests/*.test.ts\"",
+    "test": "TS_NODE_TRANSPILE_ONLY=true node --test --test-timeout=60000 --require ts-node/register src/tests/*.test.ts",
     "validate": "ts-node src/validate.ts",
     "dev": "ts-node-dev --respawn src/validate.ts",
     "prepare": "tsc"

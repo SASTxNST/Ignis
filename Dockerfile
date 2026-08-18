@@ -18,19 +18,17 @@ FROM node:20-alpine AS build
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-COPY physics-engine/package.json ./physics-engine/
-COPY backend/package.json ./backend/
-COPY frontend/package.json ./frontend/
-
-# --ignore-scripts: sources aren't copied yet, so `prepare` cannot compile.
-RUN npm ci --ignore-scripts
-
+# Sources are copied BEFORE install on purpose. physics-engine's `prepare`
+# hook runs `tsc` during `npm ci`, so the source tree and tsconfig must
+# already be present — installing manifests alone makes tsc fail with no
+# inputs. This costs dependency-layer caching but is the only ordering that
+# works with a `prepare`-built workspace package.
 COPY . .
 
-# Explicit build in dependency order: engine -> backend -> frontend bundle.
-RUN npm run build --workspace=physics-engine \
- && npm run build --workspace=backend \
+RUN npm ci
+
+# `prepare` has already built physics-engine; build the consumers.
+RUN npm run build --workspace=backend \
  && npm run build --workspace=frontend
 
 # Drop dev dependencies from the tree we ship.
