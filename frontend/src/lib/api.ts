@@ -5,7 +5,38 @@ const BASE = "/api";
 
 interface BackendErrorBody {
   error?: string;
-  details?: string;
+  // The backend uses this one key for two different shapes: a plain string on
+  // 5xx, but a ConfigValidationError[] (`{field, message}` objects) on 400.
+  // Typed as `unknown` because this is a trust boundary — see formatDetails.
+  details?: unknown;
+}
+
+/**
+ * Collapses whatever the backend put in `details` into a displayable string.
+ *
+ * This must never return a non-string. Rendering the raw value was a crash:
+ * React throws "Objects are not valid as a React child" on the 400 path, and
+ * with no error boundary that unmounts the whole app to a blank page. Typing
+ * `0` into a mass field was enough to trigger it.
+ */
+function formatDetails(details: unknown): string | undefined {
+  if (details == null) return undefined;
+  if (typeof details === "string") return details;
+
+  if (Array.isArray(details)) {
+    const parts = details.map((entry) => {
+      if (entry && typeof entry === "object") {
+        const { field, message } = entry as { field?: unknown; message?: unknown };
+        if (typeof message === "string") {
+          return typeof field === "string" && field.length > 0 ? `${field}: ${message}` : message;
+        }
+      }
+      return String(entry);
+    });
+    return parts.length > 0 ? parts.join(" · ") : undefined;
+  }
+
+  return String(details);
 }
 
 
@@ -29,13 +60,14 @@ async function toApiError(res: Response): Promise<ApiError> {
   try {
     body = await res.json();
   } catch {
-    
+    // Non-JSON error response (proxy error, HTML error page). Fall back to
+    // the status code below.
   }
   return new ApiError(
     body?.error ?? `Request failed with status ${res.status}`,
     "http",
     res.status,
-    body?.details
+    formatDetails(body?.details)
   );
 }
 

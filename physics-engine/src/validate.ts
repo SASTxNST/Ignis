@@ -414,17 +414,37 @@ export function runValidationSuite(): boolean {
 
   const checks: Array<{ name: string; pass: boolean }> = [];
 
-  checks.push({ name: "Phase 7 Test 1 — vacuum projectile vs constant-g closed form", pass: checkVacuumProjectile() });
-  console.log("");
-  checks.push({ name: "Phase 7 Test 2 — convergence (tolerance tightening)", pass: checkConvergence() });
-  console.log("");
-  checks.push({ name: "Phase 7 Test 3 — Tsiolkovsky delta-V consistency", pass: checkTsiolkovsky() });
-  console.log("");
-  const invSq = checkInverseSquareApogee();
-  checks.push({ name: "Phase 8 — inverse-square gravity vs energy-conservation apogee", pass: invSq.pass });
-  console.log("");
-  checks.push({ name: "Phase 9 — trajectory plausibility (Vikram-1 & LVM3)", pass: checkTrajectoryPlausibility() });
-  console.log("");
+  /**
+   * Runs one check and records its result.
+   *
+   * A check that *throws* must be reported as a FAIL, not allowed to abort the
+   * process. Previously Phase 9 called simulate() outside any try/catch, so
+   * when the guidance discontinuity made the solver throw, the exception
+   * propagated out of the suite and killed it before the summary table
+   * printed — making a physics regression indistinguishable from a broken
+   * toolchain.
+   */
+  function runCheck(name: string, fn: () => boolean): void {
+    let pass: boolean;
+    try {
+      pass = fn();
+    } catch (err) {
+      pass = false;
+      console.log(`  THREW: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    checks.push({ name, pass });
+    console.log("");
+  }
+
+  runCheck("Phase 7 Test 1 — vacuum projectile vs constant-g closed form", checkVacuumProjectile);
+  runCheck("Phase 7 Test 2 — convergence (tolerance tightening)", checkConvergence);
+  runCheck("Phase 7 Test 3 — Tsiolkovsky delta-V consistency", checkTsiolkovsky);
+  runCheck("Phase 8 — inverse-square gravity vs energy-conservation apogee", () => checkInverseSquareApogee().pass);
+  runCheck("Phase 9 — trajectory plausibility (Vikram-1 & LVM3)", checkTrajectoryPlausibility);
+  runCheck("Wind model — layered profile sanity", () => {
+    validateWindModel();
+    return true;
+  });
 
   console.log("==============================================");
   console.log("VALIDATION SUITE SUMMARY (error budget 0.0597%)");
@@ -440,18 +460,15 @@ export function runValidationSuite(): boolean {
   return allPass;
 }
 
-declare var require: any;
-declare var module: any;
-declare var process: any;
-
 function main(): void {
   const ok = runValidationSuite();
   if (!ok) process.exitCode = 1;
 }
 
-if (typeof require !== "undefined" && typeof module !== "undefined" && require.main === module) {
+// Only run when executed directly. `validateWindModel()` used to be called at
+// module top level, so merely importing this file for its exported helpers
+// printed wind tables as a side effect. It is now one of the suite's checks.
+if (require.main === module) {
   main();
 }
-
-validateWindModel();
 

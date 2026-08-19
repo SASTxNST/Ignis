@@ -19,6 +19,16 @@ import { guidanceComputer } from "./guidance";
 export interface DerivativeOptions {
   /** 0-based index of the currently burning stage (default 0) */
   activeStageIndex?: number;
+  /**
+   * Mission elapsed time at the start of this integration span (s).
+   *
+   * Each stage is integrated over its own [0, burnTime] span, so the `time`
+   * the solver passes in is seconds since *this stage's* ignition. Guidance
+   * reasons about mission elapsed time, so without this offset the pitch
+   * program restarted at every staging event — snapping the commanded
+   * attitude back to vertical mid-flight.
+   */
+  missionTimeOffset?: number;
   /** Override thrust direction (unit vector); default = guidanceComputer output */
   thrustDirection?: Vector2;
   /** Set false to disable thrust (default true) */
@@ -71,12 +81,16 @@ export function getForces(
       const direction: Vector2 =
         options.thrustDirection ??
         guidanceComputer({
-          time,
+          // Mission elapsed time, not stage-relative time.
+          time: time + (options.missionTimeOffset ?? 0),
           position: { x, y },
           altitude,
           velocity: { x: vx, y: vy },
           mass,
           stageIndex: activeStageIndex,
+          launchAngleDeg: config.launchAngleDeg,
+          gravityTurnStartAltitudeM: config.gravityTurnStartAltitudeM,
+          gravityTurnRateDegS: config.gravityTurnRateDegS,
         });
       thrust = { x: direction.x * thrustMagnitude, y: direction.y * thrustMagnitude };
     }
@@ -140,7 +154,7 @@ export function getStateDerivative(
   config: RocketConfig,
   options: DerivativeOptions = {},
 ): DerivativeVector {
-  const [x, y, vx, vy] = state;
+  const [, , vx, vy] = state;
 
   const out = getForces(time, state, config, options);
 

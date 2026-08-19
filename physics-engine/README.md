@@ -51,7 +51,7 @@ Catches, among other things: missing/empty thrust curves, thrust curves shorter 
 |---|---|---|
 | `theoreticalDeltaV(config)` | function | Ideal Tsiolkovsky stage-by-stage Δv (vacuum Isp, no losses). |
 | `validateTrajectory(run)` | function | Phase 9 shape check (monotone ascent, single apogee, monotone descent, no negative altitude, no oscillation). |
-| `PRESETS` | const | Built-in, validated vehicles (`"vikram-1"`, `"lvm3"`, `"falcon-9"`, `"pslv-xl"`, `"sslv"`). |
+| `PRESETS` | const | Built-in, validated vehicles (`"vikram-1"`, `"lvm3"`, `"falcon9"`, `"pslvxl"`, `"sslv"`). |
 | `RocketConfigError` | class | Error thrown by `simulateRocket` on an invalid config. |
 | `DEFAULT_SIMULATION_OPTIONS` | const | The default solver/output settings. |
 

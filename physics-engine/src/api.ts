@@ -70,6 +70,28 @@ const VALID_PROPULSION_TYPES = new Set(["solid", "liquid", "cryogenic"]);
  *      ispSeaLevel / ispVacuum > 0 and finite
  *      thrustCurve is a non-empty, time-ordered, finite table within [0, burnTime]
  */
+/**
+ * Upper bounds on configuration size and magnitude.
+ *
+ * Every field below was previously checked only for finiteness and sign, so a
+ * config with 1e300 kg masses, 100k-point curves, or 1000 stages validated
+ * cleanly and went straight to the ODE solver. Because simulations run
+ * synchronously on the request thread, that is a cheap way to pin the server.
+ * The ceilings are far above any real launch vehicle (Saturn V: ~2.9e6 kg,
+ * ~35 MN thrust) so they constrain abuse, not legitimate designs.
+ */
+const LIMITS = {
+  maxStages: 10,
+  maxCurvePoints: 10_000,
+  maxMassKg: 1e8,
+  maxThrustN: 1e9,
+  maxBurnTimeS: 100_000,
+  maxReferenceAreaM2: 10_000,
+  maxIspS: 10_000,
+  maxAltitudeM: 1e9,
+  maxRateDegS: 1e4,
+} as const;
+
 export function validateRocket(config: unknown): ValidationResult {
   const errors: ConfigValidationError[] = [];
   const err = (field: string, message: string): void => {
@@ -96,6 +118,8 @@ export function validateRocket(config: unknown): ValidationResult {
   // --- Mass ---
   if (!isFiniteNumber(c.payloadMassKg) || (c.payloadMassKg as number) < 0) {
     err("payloadMassKg", "'payloadMassKg' must be a finite number >= 0.");
+  } else if ((c.payloadMassKg as number) > LIMITS.maxMassKg) {
+    err("payloadMassKg", `'payloadMassKg' must not exceed ${LIMITS.maxMassKg} kg.`);
   }
 
   // --- Launch & guidance scalars ---
@@ -106,20 +130,28 @@ export function validateRocket(config: unknown): ValidationResult {
   }
   if (!isFiniteNumber(c.gravityTurnStartAltitudeM) || (c.gravityTurnStartAltitudeM as number) < 0) {
     err("gravityTurnStartAltitudeM", "'gravityTurnStartAltitudeM' must be a finite number >= 0.");
+  } else if ((c.gravityTurnStartAltitudeM as number) > LIMITS.maxAltitudeM) {
+    err("gravityTurnStartAltitudeM", `'gravityTurnStartAltitudeM' must not exceed ${LIMITS.maxAltitudeM} m.`);
   }
   if (!isFiniteNumber(c.gravityTurnRateDegS) || (c.gravityTurnRateDegS as number) < 0) {
     err("gravityTurnRateDegS", "'gravityTurnRateDegS' must be a finite number >= 0.");
+  } else if ((c.gravityTurnRateDegS as number) > LIMITS.maxRateDegS) {
+    err("gravityTurnRateDegS", `'gravityTurnRateDegS' must not exceed ${LIMITS.maxRateDegS} deg/s.`);
   }
 
   // --- Aerodynamics ---
   if (!isFiniteNumber(c.referenceAreaM2) || (c.referenceAreaM2 as number) <= 0) {
     err("referenceAreaM2", "'referenceAreaM2' must be a finite number > 0 (m^2).");
+  } else if ((c.referenceAreaM2 as number) > LIMITS.maxReferenceAreaM2) {
+    err("referenceAreaM2", `'referenceAreaM2' must not exceed ${LIMITS.maxReferenceAreaM2} m^2.`);
   }
   validateCurve(c.dragCoefficientCurve, "dragCoefficientCurve", "mach", "cd", errors);
 
   // --- Stages ---
   if (!Array.isArray(c.stages) || c.stages.length === 0) {
     err("stages", "'stages' must be a non-empty array (at least one stage).");
+  } else if (c.stages.length > LIMITS.maxStages) {
+    err("stages", `'stages' must not contain more than ${LIMITS.maxStages} stages.`);
   } else {
     (c.stages as unknown[]).forEach((stage, i) => validateStage(stage, i, errors));
   }
@@ -155,27 +187,42 @@ function validateStage(
 
   if (!isFiniteNumber(s.dryMassKg) || (s.dryMassKg as number) <= 0) {
     err(`${prefix}.dryMassKg`, "'dryMassKg' must be a finite number > 0 (kg).");
+  } else if ((s.dryMassKg as number) > LIMITS.maxMassKg) {
+    err(`${prefix}.dryMassKg`, `'dryMassKg' must not exceed ${LIMITS.maxMassKg} kg.`);
   }
   if (!isFiniteNumber(s.propellantMassKg) || (s.propellantMassKg as number) < 0) {
     err(`${prefix}.propellantMassKg`, "'propellantMassKg' must be a finite number >= 0 (kg).");
+  } else if ((s.propellantMassKg as number) > LIMITS.maxMassKg) {
+    err(`${prefix}.propellantMassKg`, `'propellantMassKg' must not exceed ${LIMITS.maxMassKg} kg.`);
   }
 
   const burnTime = s.burnTime;
   if (!isFiniteNumber(burnTime) || (burnTime as number) <= 0) {
     err(`${prefix}.burnTime`, "'burnTime' must be a finite number > 0 (s).");
+  } else if ((burnTime as number) > LIMITS.maxBurnTimeS) {
+    err(`${prefix}.burnTime`, `'burnTime' must not exceed ${LIMITS.maxBurnTimeS} s.`);
   }
 
   if (!isFiniteNumber(s.ispSeaLevel) || (s.ispSeaLevel as number) <= 0) {
     err(`${prefix}.ispSeaLevel`, "'ispSeaLevel' must be a finite number > 0 (s).");
+  } else if ((s.ispSeaLevel as number) > LIMITS.maxIspS) {
+    err(`${prefix}.ispSeaLevel`, `'ispSeaLevel' must not exceed ${LIMITS.maxIspS} s.`);
   }
   if (!isFiniteNumber(s.ispVacuum) || (s.ispVacuum as number) <= 0) {
     err(`${prefix}.ispVacuum`, "'ispVacuum' must be a finite number > 0 (s).");
+  } else if ((s.ispVacuum as number) > LIMITS.maxIspS) {
+    err(`${prefix}.ispVacuum`, `'ispVacuum' must not exceed ${LIMITS.maxIspS} s.`);
   }
 
   // Thrust curve: non-empty, time-ordered, finite, within [0, burnTime].
   const curve = s.thrustCurve;
   if (!Array.isArray(curve) || curve.length === 0) {
     err(`${prefix}.thrustCurve`, "'thrustCurve' must be a non-empty array of { time, thrust } points.");
+  } else if (curve.length > LIMITS.maxCurvePoints) {
+    err(
+      `${prefix}.thrustCurve`,
+      `'thrustCurve' must not contain more than ${LIMITS.maxCurvePoints} points.`,
+    );
   } else {
     let prevTime = -Infinity;
     let maxTime = -Infinity;
@@ -208,6 +255,8 @@ function validateStage(
       }
       if (!isFiniteNumber(pt.thrust) || (pt.thrust as number) < 0) {
         err(`${fieldBase}.thrust`, "'thrust' must be a finite number >= 0 (N).");
+      } else if ((pt.thrust as number) > LIMITS.maxThrustN) {
+        err(`${fieldBase}.thrust`, `'thrust' must not exceed ${LIMITS.maxThrustN} N.`);
       }
     }
     // A thrust curve that doesn't reach burnTime leaves the stage unpowered
@@ -238,6 +287,10 @@ function validateCurve(
   };
   if (!Array.isArray(curve) || curve.length === 0) {
     err(field, `'${field}' must be a non-empty array of { ${xKey}, ${yKey} } points.`);
+    return;
+  }
+  if (curve.length > LIMITS.maxCurvePoints) {
+    err(field, `'${field}' must not contain more than ${LIMITS.maxCurvePoints} points.`);
     return;
   }
   let prevX = -Infinity;

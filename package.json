@@ -2,13 +2,16 @@
   "name": "ignis",
   "version": "0.1.0",
   "private": true,
-  "description": "Ignis — interactive rocket launch simulation platform",
+  "description": "Ignis \u2014 interactive rocket launch simulation platform",
   "workspaces": [
     "physics-engine",
     "backend",
     "frontend"
   ],
   "scripts": {
+    "build": "npm run build --workspace=physics-engine && npm run build --workspace=backend && npm run build --workspace=frontend",
+    "build:physics": "npm run build --workspace=physics-engine",
+    "dev": "npm run build:physics && concurrently -n backend,frontend -c cyan,magenta \"npm:dev:backend\" \"npm:dev:frontend\"",
     "validate:physics": "npm run validate --workspace=physics-engine",
     "dev:backend": "npm run dev --workspace=backend",
     "dev:frontend": "npm run dev --workspace=frontend",
@@ -16,14 +19,20 @@
     "lint:fix": "eslint --fix 'frontend/src/**/*.{ts,tsx}' 'backend/src/**/*.ts' 'physics-engine/src/**/*.ts'",
     "format": "prettier --write '**/*.{ts,tsx,json,md}' --ignore-path .gitignore",
     "format:check": "prettier --check '**/*.{ts,tsx,json,md}' --ignore-path .gitignore",
-    "typecheck": "npm run typecheck --workspace=physics-engine && npm run typecheck --workspace=backend && npm run typecheck --workspace=frontend"
+    "typecheck": "npm run typecheck --workspace=physics-engine && npm run typecheck --workspace=backend && npm run typecheck --workspace=frontend",
+    "start": "NODE_ENV=production node backend/dist/server.js"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
+    "concurrently": "^9.1.0",
     "eslint": "^9.0.0",
     "eslint-plugin-react-hooks": "^5.0.0",
     "prettier": "^3.3.0"
+  },
+  "engines": {
+    "node": ">=20 <25",
+    "npm": ">=9"
   }
 }
-
